@@ -1,8 +1,11 @@
 import streamlit as st
 import pandas as pd
 import sqlite3
+import time
 import plotly.express as px
 from datetime import datetime, date
+
+from senhas import senha_confere
 
 # ==================================================================================================
 # CONFIGURAÇÕES DA PÁGINA
@@ -171,48 +174,54 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==================================================================================================
-# AUTENTICAÇÃO COM LOGIN PERSISTENTE (sobrevive ao F5 via query param)
+# AUTENTICAÇÃO
+# Os usuários ficam nos Secrets do Streamlit, com a senha embaralhada (hash).
+# Sem usuários cadastrados nos Secrets, ninguém entra.
 # ==================================================================================================
-CONTA_USUARIOS = {
-    "vinicius.mariano": {"senha": "casa0904", "nome_completo": "Dr. Vinícius Mariano"},
-    "priscila.nutri":   {"senha": "nutri1234", "nome_completo": "Nutri. Priscila"},
-    "resilda.enfermeira": {"senha": "enf1234", "nome_completo": "Enf. Resilda"},
-    "julia.lopes":      {"senha": "julia1234", "nome_completo": "Júlia Lopes"},
-    "amanda.snd":       {"senha": "snd1234",   "nome_completo": "Amanda SND"},
-    "carol.geriatria":  {"senha": "geriatria1234", "nome_completo": "Carol Geriatria"},
-    "matheus.soberana": {"senha": "matheus1234", "nome_completo": "Matheus Soberana"},
-    "rafael.soberana":  {"senha": "rafael1234", "nome_completo": "Rafael Soberana"},
-    "caren.soberana":   {"senha": "caren1234",  "nome_completo": "Caren Soberana"},
-    "vanessa.soberana": {"senha": "vanessa1234","nome_completo": "Vanessa Soberana"},
-}
+MAX_TENTATIVAS = 5
+BLOQUEIO_SEGUNDOS = 300
+
+@st.cache_resource
+def _tentativas():
+    return {}
+
+def carregar_usuarios():
+    try:
+        return {u: dict(d) for u, d in st.secrets["usuarios"].items()}
+    except Exception:
+        return {}
+
+CONTA_USUARIOS = carregar_usuarios()
 
 # Inicializa flags de sessão
 for _k, _v in [("autenticado", False), ("usuario_logado", ""), ("nome_avaliador", "")]:
     if _k not in st.session_state:
         st.session_state[_k] = _v
 
-# Tenta restaurar sessão via query param (sobrevive ao F5 dentro da mesma aba)
-if not st.session_state.autenticado:
-    _u = st.query_params.get("u", "")
-    if _u and _u in CONTA_USUARIOS:
-        st.session_state.autenticado = True
-        st.session_state.usuario_logado = _u
-        st.session_state.nome_avaliador = CONTA_USUARIOS[_u]["nome_completo"]
-
 # Tela de login
 if not st.session_state.autenticado:
     st.title("🏥 Sistema de Gestão de Cuidado Nutricional - EMTN HMP")
-    st.subheader("Login Interoperável")
-    _user = st.text_input("Usuário de Acesso:")
+    if not CONTA_USUARIOS:
+        st.warning("Sistema em manutenção. Acesso temporariamente fechado.")
+        st.stop()
+    st.subheader("Acesso da equipe")
+    _user = st.text_input("Usuário de Acesso:").strip()
     _pwd  = st.text_input("Senha:", type="password")
     if st.button("Entrar"):
-        if _user in CONTA_USUARIOS and CONTA_USUARIOS[_user]["senha"] == _pwd:
+        _reg = _tentativas()
+        _falhas, _ate = _reg.get(_user, (0, 0.0))
+        if time.time() < _ate:
+            st.error("Muitas tentativas. Aguarde 5 minutos.")
+        elif senha_confere(_pwd, CONTA_USUARIOS.get(_user, {}).get("senha_hash", "")):
+            _reg.pop(_user, None)
             st.session_state.autenticado    = True
             st.session_state.usuario_logado = _user
             st.session_state.nome_avaliador = CONTA_USUARIOS[_user]["nome_completo"]
-            st.query_params["u"] = _user   # persiste na URL
             st.rerun()
         else:
+            if _user in CONTA_USUARIOS:
+                _falhas += 1
+                _reg[_user] = (0, time.time() + BLOQUEIO_SEGUNDOS) if _falhas >= MAX_TENTATIVAS else (_falhas, 0.0)
             st.error("Credenciais incorretas.")
     st.stop()
 
